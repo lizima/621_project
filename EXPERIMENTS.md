@@ -6,7 +6,7 @@ This file is a self-contained experimental write-up. It is intended to be detail
 > - **RQ1 (encoder choice)**: How do different audio encoders affect instrument-recognition performance in an audio-language model?
 > - **RQ2 (tuning strategy)**: Which tuning recipe is more effective: frozen vs. unfrozen encoder; one-stage vs. two-stage tuning?
 >
-> This document covers Milestone 1 (the frozen + one-stage RQ1 study), Milestone 2 (the frozen-vs-unfrozen RQ2 study), a follow-up "M2-LR" study that scales the encoder learning rate down by 10× while leaving the connector and LoRA at the original LR, and a 2-seed (N=2) noise-floor estimate over all six M1/M2 cells. Milestone 3 (one-stage vs two-stage tuning) is left for future work.
+> This document covers Milestone 1 (the frozen + one-stage RQ1 study), Milestone 2 (the frozen-vs-unfrozen RQ2 study), a follow-up "M2-LR" study that scales the encoder learning rate down by 10× while leaving the connector and LoRA at the original LR, and a 2-seed (N=2) noise-floor estimate over all nine M1 / M2 / M2-LR cells. Milestone 3 (one-stage vs two-stage tuning) is left for future work.
 
 ---
 
@@ -416,7 +416,17 @@ Because we ignore unannotated pairs, *predicting an instrument that is not in an
 
 (Bold marks the larger of the two deltas per encoder.)
 
-**Per-encoder ranking under M2-LR**: M2-LR > M2 > M1 for PANNs; M2-LR ≈ M1 ≫ M2 for BEATs; M2-LR > M1 ≫ M2 for CLAP. Across all three encoders, M2-LR is the best variant — at worst (BEATs) it ties M1; at best (PANNs) it adds 3.6/4.4 pts on top of M1. **Best overall result in this study: BEATs M2-LR at 0.7699 micro / 0.7381 macro F1.**
+**Per-encoder ranking under M2-LR**: M2-LR > M2 > M1 for PANNs; M2-LR ≈ M1 ≫ M2 for BEATs; M2-LR > M1 ≫ M2 for CLAP. Across all three encoders, M2-LR is the best variant — at worst (BEATs) it ties M1; at best (PANNs) it adds 3.6/4.4 pts on top of M1. **Best overall single-seed result in this study: BEATs M2-LR at 0.7699 micro / 0.7381 macro F1** (seed=42); the two-seed mean (BEATs M2-LR 0.7685 / 0.7355, see §6.4) leaves the ranking unchanged.
+
+**Seed=43 re-run (N=2 for the M2-LR row)**:
+
+| Encoder | M2-LR seed=42 micro / macro | M2-LR seed=43 micro / macro | two-seed mean | mean Δ vs M1 (two-seed) |
+|---|---:|---:|---:|---:|
+| PANNs | 0.7578 / 0.7155 | 0.7574 / 0.7228 | 0.7576 / 0.7192 | **+3.1 / +3.5** |
+| BEATs | 0.7699 / 0.7381 | 0.7671 / 0.7329 | 0.7685 / 0.7355 | +0.3 / +0.3 |
+| CLAP  | 0.7583 / 0.7254 | 0.7660 / 0.7317 | 0.7621 / 0.7286 | +1.0 / +1.7 |
+
+(Δ vs M1 uses each encoder's M1 two-seed mean from §6.4: PANNs 0.7266 / 0.6841, BEATs 0.7654 / 0.7325, CLAP 0.7523 / 0.7116.) The qualitative §6.3 picture holds in the two-seed mean: M2-LR matches or beats M1 for every encoder, with the largest gain on PANNs. Seed-to-seed variance is reported in §6.4.
 
 **Where the gains come from (PANNs M2-LR class deltas vs M1)**. The PANNs improvement is concentrated in exactly the classes that M1 PANNs fails on:
 
@@ -435,37 +445,41 @@ The four bottom classes from §6.1 (drums, bass, clarinet, ukulele — all trans
 
 **Interpretation**. The §6.2 hypothesis was: "broadly-pretrained backbones cannot survive 1e-4 LM-CE gradients without representational damage." M2-LR refutes the strong form of this claim. With a 10× smaller LR — but the same number of epochs, the same warmup, the same grad clip — those same broadly-pretrained encoders fine-tune cleanly and recover (or slightly exceed) their frozen ceiling. The regression in §6.2 is not a property of the encoder family; it is a property of the optimizer setting. **Practical implication**: when fine-tuning a self-supervised or contrastive audio encoder for a downstream LM-CE task, decouple the encoder LR from the adapter LR. A uniform LR is too coarse a tool.
 
-### 6.4 Seed sensitivity (N=2 across the 3 × 2 grid)
+### 6.4 Seed sensitivity (N=2 across the 3 × 3 grid)
 
-To estimate noise on each cell, every M1 and M2 run was repeated with `seed=43` (in addition to the original `seed=42`). Same data, same config, same compute. Results:
+To estimate noise on each cell, every M1, M2, and M2-LR run was repeated with `seed=43` (in addition to the original `seed=42`). Same data, same config, same compute. Results:
 
 | cell | seed=42 micro / macro | seed=43 micro / macro | |Δ| micro | |Δ| macro |
 |---|---:|---:|---:|---:|
-| PANNs M1 | 0.7214 / 0.6715 | 0.7317 / 0.6966 | 0.010 | 0.025 |
-| BEATs M1 | 0.7682 / 0.7352 | 0.7627 / 0.7299 | 0.006 | 0.005 |
-| CLAP  M1 | 0.7505 / 0.7104 | 0.7541 / 0.7128 | 0.004 | 0.002 |
-| PANNs M2 | 0.7397 / 0.6991 | 0.7425 / 0.7021 | 0.003 | 0.003 |
-| BEATs M2 | 0.7078 / 0.6783 | 0.7664 / 0.7369 | **0.059** | **0.059** |
-| CLAP  M2 | 0.6735 / 0.6431 | 0.7412 / 0.7081 | **0.068** | **0.065** |
+| PANNs M1    | 0.7214 / 0.6715 | 0.7317 / 0.6966 | 0.010 | 0.025 |
+| BEATs M1    | 0.7682 / 0.7352 | 0.7627 / 0.7299 | 0.006 | 0.005 |
+| CLAP  M1    | 0.7505 / 0.7104 | 0.7541 / 0.7128 | 0.004 | 0.002 |
+| PANNs M2    | 0.7397 / 0.6991 | 0.7425 / 0.7021 | 0.003 | 0.003 |
+| BEATs M2    | 0.7078 / 0.6783 | 0.7664 / 0.7369 | **0.059** | **0.059** |
+| CLAP  M2    | 0.6735 / 0.6431 | 0.7412 / 0.7081 | **0.068** | **0.065** |
+| PANNs M2-LR | 0.7578 / 0.7155 | 0.7574 / 0.7228 | 0.000 | 0.007 |
+| BEATs M2-LR | 0.7699 / 0.7381 | 0.7671 / 0.7329 | 0.003 | 0.005 |
+| CLAP  M2-LR | 0.7583 / 0.7254 | 0.7660 / 0.7317 | 0.008 | 0.006 |
 
-Mean |Δmicro| across the three M1 cells: **0.0065** (max 0.010).
-Mean |Δmicro| across the three M2 cells: **0.0430** (max 0.068).
+Mean |Δmicro| across the three M1 cells:    **0.0065** (max 0.010).
+Mean |Δmicro| across the three M2 cells:    **0.0430** (max 0.068).
+Mean |Δmicro| across the three M2-LR cells: **0.0036** (max 0.008).
 
-**Frozen training is stable** across seeds (sub-1-pt variance). **Unfrozen training is not** — but the instability is concentrated in BEATs and CLAP (PANNs M2 is as stable as M1). For the two regressing encoders, a single seed materially under-states the spread of plausible outcomes: BEATs M2 sits at 0.708 with seed=42 and 0.766 with seed=43; the gap between those two numbers is bigger than the difference between BEATs M1 and CLAP M1.
+**Frozen training is stable** across seeds (sub-1-pt variance). **Uniform-LR unfrozen training is not** — but the instability is concentrated in BEATs and CLAP (PANNs M2 is as stable as M1). For the two regressing encoders, a single seed materially under-states the spread of plausible outcomes: BEATs M2 sits at 0.708 with seed=42 and 0.766 with seed=43; the gap between those two numbers is bigger than the difference between BEATs M1 and CLAP M1. **M2-LR closes the variance gap entirely**: its mean |Δmicro| (0.0036) is in fact tighter than M1's (0.0065), and its max (0.008) is below M1's max (0.010). The §6.3 prediction — "M2-LR's variance is closer to M1 than to M2" — is borne out, and is actually conservative: M2-LR is at least as reproducible as M1, and an order of magnitude tighter than M2.
 
-**Two-seed mean estimates (best summary of "what M2 does on average")**:
+**Two-seed mean estimates (best summary of "what each tuning does on average")**:
 
-| Encoder | M1 mean micro / macro | M2 mean micro / macro | mean Δ vs M1 |
-|---|---:|---:|---:|
-| PANNs | 0.7266 / 0.6841 | 0.7411 / 0.7006 | **+1.4 / +1.7** |
-| BEATs | 0.7654 / 0.7325 | 0.7371 / 0.7076 | **−2.8 / −2.5** |
-| CLAP  | 0.7523 / 0.7116 | 0.7074 / 0.6756 | **−4.5 / −3.6** |
+| Encoder | M1 mean micro / macro | M2 mean micro / macro | M2-LR mean micro / macro | M2 Δ vs M1 | M2-LR Δ vs M1 |
+|---|---:|---:|---:|---:|---:|
+| PANNs | 0.7266 / 0.6841 | 0.7411 / 0.7006 | 0.7576 / 0.7192 | **+1.4 / +1.7** | **+3.1 / +3.5** |
+| BEATs | 0.7654 / 0.7325 | 0.7371 / 0.7076 | 0.7685 / 0.7355 | **−2.8 / −2.5** | +0.3 / +0.3 |
+| CLAP  | 0.7523 / 0.7116 | 0.7074 / 0.6756 | 0.7621 / 0.7286 | **−4.5 / −3.6** | +1.0 / +1.7 |
 
-Compared to the seed=42-only numbers in §6.2 (BEATs Δ −6.0 / −5.7, CLAP Δ −7.7 / −6.7), the two-seed estimate of the M1→M2 gap is roughly half as severe for both BEATs and CLAP. PANNs ↑ holds across seeds; BEATs ↓ and CLAP ↓ also hold across seeds, but at smaller magnitudes than seed=42 alone suggested.
+Compared to the seed=42-only numbers in §6.2 (BEATs Δ −6.0 / −5.7, CLAP Δ −7.7 / −6.7), the two-seed estimate of the M1→M2 gap is roughly half as severe for both BEATs and CLAP. PANNs ↑ holds across seeds; BEATs ↓ and CLAP ↓ also hold across seeds, but at smaller magnitudes than seed=42 alone suggested. M2-LR's two-seed mean matches or beats M1 for every encoder — same qualitative story as the seed=42 picture in §6.3, now with N=2 backing.
 
-**Why is M2 noisier than M1?** The proximate optimization differs in only two ways: the encoder is now in the gradient graph (≈80–90 M extra trainable parameters), and (with uniform 1e-4 LR) those parameters are taking large early steps. Different seeds produce different random init for the connector and LoRA matrices, which produce different early audio-side activations into the LLM, which produce different early gradients into the encoder. With a frozen encoder, this loop is broken — the encoder is a fixed function and the only stochastic component is the connector + LoRA init. With an unfrozen encoder, the loop closes and small init differences amplify into materially different end-of-training states. The M2-LR result (§6.3) shows this amplification weakens by an order of magnitude when the encoder LR is reduced 10×; we have not measured the noise floor of M2-LR with a second seed, but its uniformly-better aggregate metric and small per-class deltas relative to M1 suggest M2-LR's variance is closer to M1 than to M2.
+**Why is M2 noisier than M1?** The proximate optimization differs in only two ways: the encoder is now in the gradient graph (≈80–90 M extra trainable parameters), and (with uniform 1e-4 LR) those parameters are taking large early steps. Different seeds produce different random init for the connector and LoRA matrices, which produce different early audio-side activations into the LLM, which produce different early gradients into the encoder. With a frozen encoder, this loop is broken — the encoder is a fixed function and the only stochastic component is the connector + LoRA init. With an unfrozen encoder, the loop closes and small init differences amplify into materially different end-of-training states. The M2-LR result confirms this directly: dropping the encoder LR 10× kills the amplification, and the noise floor collapses from 0.043 mean |Δmicro| (M2) to 0.0036 (M2-LR) — *below* even the frozen-encoder noise floor.
 
-**Practical implication for future work**: any single-seed claim about "unfreezing helps / hurts encoder X" is fragile when the encoder LR is uniform with the adapter LR; it is plausibly more robust under per-group LR (M2-LR). Reporting variance over ≥ 2 seeds is essentially mandatory for the M2 condition.
+**Practical implication for future work**: any single-seed claim about "unfreezing helps / hurts encoder X" is fragile when the encoder LR is uniform with the adapter LR; under per-group LR (M2-LR) the variance falls back into the M1 regime and single-seed claims become defensible again. For the M2 condition specifically, reporting variance over ≥ 2 seeds is essentially mandatory.
 
 ---
 
@@ -474,7 +488,7 @@ Compared to the seed=42-only numbers in §6.2 (BEATs Δ −6.0 / −5.7, CLAP Δ
 1. **RQ1**: across all three encoder pretraining regimes — supervised classification (PANNs), self-supervised (BEATs), and contrastive language-alignment (CLAP) — **self-supervised BEATs gives the strongest frozen-encoder representation for instrument recognition** (micro F1 0.768, macro 0.735). PANNs trails by ~5 micro / ~6 macro points. CLAP sits in the middle. M1 results are stable across two seeds (mean |Δmicro| 0.65 pt).
 2. **RQ1, fine-grained**: precision is roughly equal (~0.80) across encoders; recall drives the difference. PANNs in particular fails systematically on percussive and ambiguous-timbre classes (clarinet, drums, bass, ukulele).
 3. **RQ2 (M1 vs M2, uniform LR)**: unfreezing under a single uniform 1e-4 LR is **not uniformly beneficial**. PANNs benefits (+1.4 micro / +1.7 macro, two-seed mean); BEATs and CLAP regress on average (−2.8 / −4.5 micro). The seed=42 single-run picture suggested a much larger regression (−6.0 / −7.7) but a second seed substantially softened it; M2 is high-variance for the broadly-pretrained encoders.
-4. **RQ2 (M2-LR — encoder LR scaled to 1e-5)**: the M2 regression is **a property of the optimizer setting, not the encoder family**. With encoder LR = 1e-5 and connector + LoRA LR = 1e-4, all three encoders match or beat their M1 frozen ceiling: PANNs +3.6 / +4.4, BEATs +0.2 / +0.3 (effectively tied), CLAP +0.8 / +1.5. **Best overall result in this study: BEATs M2-LR, 0.7699 micro / 0.7381 macro F1.** The PANNs gain is concentrated in exactly the §6.1 catastrophic-failure classes: drums +0.36, ukulele +0.14, clarinet +0.12, bass +0.08.
+4. **RQ2 (M2-LR — encoder LR scaled to 1e-5)**: the M2 regression is **a property of the optimizer setting, not the encoder family**. With encoder LR = 1e-5 and connector + LoRA LR = 1e-4, all three encoders match or beat their M1 frozen ceiling on a two-seed mean: PANNs +3.1 / +3.5, BEATs +0.3 / +0.3 (effectively tied), CLAP +1.0 / +1.7. **Best overall result in this study: BEATs M2-LR, 0.7699 / 0.7381 (best single-seed, seed=42) and 0.7685 / 0.7355 (two-seed mean).** The PANNs gain is concentrated in exactly the §6.1 catastrophic-failure classes: drums +0.36, ukulele +0.14, clarinet +0.12, bass +0.08. M2-LR is also the most reproducible variant in the study — its mean seed-to-seed |Δmicro| (0.0036) is below the M1 noise floor (0.0065) and an order of magnitude below M2's (0.0430).
 5. **Practical recipe**: for an audio-language instrument-recognition stack, the right answer is **fine-tune the encoder, but at 10× lower LR than the connector and LoRA**. Uniform-LR unfreezing is too coarse for a 3-epoch downstream run; a per-group optimizer is essentially free (a 10-line change in the trainer) and converts a regression into a uniform improvement.
 6. **Engineering**: a 7B-parameter backbone with frame-level audio splicing, LoRA, mixed-bf16, and gradient checkpointing fits comfortably on a single 80 GB A100 for all 15 (encoder × tuning × seed) cells reported here. End-to-end wall-clock for the full study is ≈ 27 GPU-hours of training plus ≈ 5 of evaluation across 4 A100s.
 
@@ -483,7 +497,7 @@ Compared to the seed=42-only numbers in §6.2 (BEATs Δ −6.0 / −5.7, CLAP Δ
 ## 8. Limitations
 
 - **Three encoders only.** PANNs/BEATs/CLAP cover three pretraining paradigms but each is a single point in its family. Adding e.g. AST, EnCodec features, or larger CLAP / HTSAT-base variants would strengthen the conclusion.
-- **N=2 seeds, not N≥3.** §6.4 measures noise from two seeds (42, 43). For M1 this is sufficient (sub-1-pt variance), but for M2 the spread between seeds is itself a few percentage points wide on BEATs and CLAP — a third seed would tighten the two-seed mean and let us put a confidence interval on the BEATs/CLAP M2 regression. M2-LR was only run at seed=42; its variance is unmeasured.
+- **N=2 seeds, not N≥3.** §6.4 measures noise from two seeds (42, 43) across all 9 cells (M1 / M2 / M2-LR × 3 encoders). For M1 and M2-LR this is sufficient (sub-1-pt variance for both), but for M2 the spread between seeds is itself a few percentage points wide on BEATs and CLAP — a third seed would tighten the two-seed mean and let us put a confidence interval on the BEATs/CLAP M2 regression. M2-LR's noise floor is now characterized (mean |Δmicro| 0.0036, max 0.008) but only across two points; the variance estimate itself has wide uncertainty.
 - **No two-stage tuning.** Milestone 3 (alignment stage + downstream stage) is unimplemented in this report. The architecture is designed to support it (a `training.stages: [alignment, downstream]` config knob exists), but we have not yet curated paired audio↔caption data for the alignment stage. With M2-LR matching or beating M1 across all encoders, the open question for M3 is whether a separate alignment stage adds anything on top.
 - **OpenMIC test set only.** Evaluation is in-distribution. The proposal mentions CMI-Bench as a complementary instrument-recognition benchmark; we have not yet run on CMI-Bench.
 - **Single encoder-LR scale tested.** §6.3 uses `encoder_lr_scale = 0.1` (i.e. 1e-5 vs 1e-4). We did not sweep this — 0.01 or 0.3 might be better, and the optimum is plausibly encoder-dependent. The result tells us 10× helps; it does not tell us 10× is best.

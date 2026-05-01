@@ -798,17 +798,23 @@ PANNs  M1   seed=42   0.7214   0.815    0.647    0.6715
 PANNs  M1   seed=43   0.7317   0.790    0.681    0.6966
 PANNs  M2   seed=42   0.7397   0.797    0.690    0.6991
 PANNs  M2   seed=43   0.7425   0.796    0.696    0.7021
-PANNs  M2-LR seed=42  0.7578   0.804    0.716    0.7155   ← best PANNs
+PANNs  M2-LR seed=42  0.7578   0.804    0.716    0.7155   ← best PANNs (single-seed)
+PANNs  M2-LR seed=43  0.7574   0.797    0.722    0.7228
 BEATs  M1   seed=42   0.7682   0.797    0.742    0.7352
 BEATs  M1   seed=43   0.7627   0.794    0.734    0.7299
 BEATs  M2   seed=42   0.7078   0.783    0.646    0.6783
 BEATs  M2   seed=43   0.7664   0.783    0.751    0.7369
-BEATs  M2-LR seed=42  0.7699   0.787    0.753    0.7381   ← best BEATs / overall
+BEATs  M2-LR seed=42  0.7699   0.787    0.753    0.7381   ← best BEATs / overall (single-seed)
+BEATs  M2-LR seed=43  0.7671   0.791    0.744    0.7329
 CLAP   M1   seed=42   0.7505   0.812    0.698    0.7104
 CLAP   M1   seed=43   0.7541   0.820    0.698    0.7128
 CLAP   M2   seed=42   0.6735   0.781    0.592    0.6431
 CLAP   M2   seed=43   0.7412   0.776    0.710    0.7081
-CLAP   M2-LR seed=42  0.7583   0.793    0.726    0.7254   ← best CLAP
+CLAP   M2-LR seed=42  0.7583   0.793    0.726    0.7254
+CLAP   M2-LR seed=43  0.7660   0.785    0.747    0.7317   ← best CLAP (single-seed)
+
+Two-seed mean (M2-LR): PANNs 0.7576/0.7192, BEATs 0.7685/0.7355, CLAP 0.7621/0.7286.
+Best two-seed mean: BEATs M2-LR (0.7685 micro / 0.7355 macro).
 ```
 
 ### Headline observations from Step 9 (full discussion in EXPERIMENTS.md §6.3-§6.4)
@@ -820,15 +826,24 @@ CLAP   M2-LR seed=42  0.7583   0.793    0.726    0.7254   ← best CLAP
    §6.2 hypothesis that the M2 regression was driven by the encoder LR
    being too aggressive, not by representational damage being inevitable.
 
-2. **M2 has high seed variance for BEATs/CLAP**; M1 does not.
+2. **M2 has high seed variance for BEATs/CLAP**; M1 does not; **M2-LR
+   is even more stable than M1**.
    - M1 mean |Δmicro| across seeds = 0.65 pt (max 1.0)
    - M2 mean |Δmicro| across seeds = 4.3 pt (max 6.8)
+   - **M2-LR mean |Δmicro| across seeds = 0.36 pt (max 0.8)** — *below*
+     the M1 noise floor and an order of magnitude below M2's. The
+     §6.4 prediction that M2-LR variance would be closer to M1 than to
+     M2 is borne out, and is in fact conservative.
    - Seed=43 alone, BEATs M2 (0.7664) and CLAP M2 (0.7412) are within
      1 pt of M1 — i.e. with seed=43 the M2 "regression" disappears.
    - Two-seed averages: BEATs M2 = 0.7371 (M1 = 0.7654, Δ = −2.8 pt),
      CLAP M2 = 0.7074 (M1 = 0.7523, Δ = −4.5 pt). The regression is real
      on average but smaller than seed=42 alone suggested. PANNs M2 is
      stable across seeds (Δmicro = +0.3 pt seed42→seed43).
+   - Two-seed M2-LR averages: PANNs 0.7576 (Δ vs M1 mean = +3.1 pt),
+     BEATs 0.7685 (+0.3 pt), CLAP 0.7621 (+1.0 pt). All three encoders
+     match or beat M1 in two-seed mean — the §6.3 single-seed picture
+     holds with N=2.
 
 3. **PANNs M2-LR drives huge per-class gains on hard classes**:
    - clarinet 0.233 → 0.352 (+0.120)
@@ -848,12 +863,17 @@ CLAP   M2-LR seed=42  0.7583   0.793    0.726    0.7254   ← best CLAP
 ## Open work for the writeup
 
 - ✅ Section 6.3 / 6.4 added to EXPERIMENTS.md (M2-LR + seed sensitivity).
+- ✅ M2-LR seed=43 follow-up runs (PANNs/BEATs/CLAP) completed
+  2026-05-01; results folded into §6.3/§6.4 and the limitations bullet
+  in §8 was updated. The M2-LR variance is now N=2-characterized
+  (mean |Δmicro| 0.0036, max 0.008) — tighter than M1.
 - Possible Step 10 (M3) if time permits: two-stage tuning. With M2-LR
   matching M1 for BEATs/CLAP and beating M1 for PANNs, the question
   M3 should answer is whether a separate alignment stage (frozen
   encoder, connector-only warmup) before the M2-LR downstream stage
   pushes any encoder above its current ceiling. Not started.
-- Limitations in EXPERIMENTS.md §8 should be revised: "single LR" is no
-  longer an open issue (M2-LR addressed it); "single seed" is partly
-  addressed (N=2 across all 6 M1/M2 cells).
+- Limitations in EXPERIMENTS.md §8 are now: "single LR" is no longer an
+  open issue (M2-LR addressed it); "single seed" is N=2-addressed
+  across all 9 M1 / M2 / M2-LR cells; remaining gaps are N≥3 for the
+  high-variance M2 cells, and the un-swept `encoder_lr_scale`.
 

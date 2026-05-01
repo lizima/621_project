@@ -1,0 +1,12 @@
+# M1: BEATs (iter3+ AS2M fine-tuned) · frozen encoder · one-stage tuning
+exp_name: m1_beats
+
+encoder:
+  name: beats
+  ckpt: checkpoints/encoders/BEATs_iter3_plus_AS2M.pt
+  freeze: true
+  sample_rate: 16000
+  output_dim: 768            # BEATs base hidden size (frame-level)
+
+training:
+  stages: [downstream]

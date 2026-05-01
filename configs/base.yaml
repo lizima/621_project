@@ -1,0 +1,113 @@
+seed: 42
+
+paths:
+  project_root: .
+  output_root: outputs
+
+# Resolved at runtime as ${paths.output_root}/${exp_name}
+output_dir: ???
+
+# ------- Language model backbone (fixed across all experiments) -------
+llm:
+  name: Qwen/Qwen2.5-7B-Instruct
+  trust_remote_code: true
+  torch_dtype: bfloat16
+  attn_implementation: sdpa  # flash_attention_2 if installed
+  audio_placeholder: "<|audio|>"  # added as additional special token
+  adapter: lora                   # lora | full
+  lora:
+    r: 16
+    alpha: 32
+    dropout: 0.05
+    bias: none
+    target_modules:
+      - q_proj
+      - k_proj
+      - v_proj
+      - o_proj
+      - gate_proj
+      - up_proj
+      - down_proj
+
+# ------- Connector (fixed: 2-layer MLP) -------
+connector:
+  type: mlp
+  hidden_dim: 3584       # matches Qwen2.5-7B hidden_size (verified at runtime)
+  inner_dim: 3584
+  num_layers: 2
+  activation: gelu
+  dropout: 0.0
+  pool: none             # none | mean | conv1d
+  pool_stride: 1         # only used when pool != none
+  output_norm: none      # none | layernorm | rmsnorm
+                         # NOTE: tried layernorm to tame CLAP's early-step loss spike;
+                         # it introduced its own instability (grad_norm 2000+ near the
+                         # end of mini overfit, run-to-run noise) and made things worse.
+                         # Sticking with `none` + max_grad_norm=1 — see PROGRESS.md.
+
+# ------- Audio encoder (overridden per experiment) -------
+encoder:
+  name: ???              # panns | beats | clap
+  ckpt: ???
+  freeze: true           # M2 flips this
+  sample_rate: ???
+  output_dim: ???        # filled by encoder factory at runtime
+
+# ------- Data -------
+data:
+  root: openmic-2018
+  partition_dir: openmic-2018/partitions
+  partition: split01
+  audio_dir: openmic-2018/audio
+  labels_csv: openmic-2018/openmic-2018-aggregated-labels.csv
+  class_map: openmic-2018/class-map.json
+  positive_threshold: 0.5
+  val_fraction: 0.05            # carve out from train as in-training val
+  max_audio_seconds: 10
+  prepared_dir: data/prepared   # written by scripts/prepare_openmic.py
+  prompt_style: list            # list | json
+
+# ------- Training -------
+training:
+  stages: [downstream]          # M3: [alignment, downstream]
+  num_epochs: 3
+  per_device_train_batch_size: 4
+  per_device_eval_batch_size: 8
+  gradient_accumulation_steps: 4
+  learning_rate: 1.0e-4
+  connector_learning_rate: 1.0e-4
+  encoder_lr_scale: 1.0          # if encoder.freeze=false, encoder LR = lr * this
+                                 # 1.0 = uniform; 0.1 = encoder 10× smaller LR
+  weight_decay: 0.01
+  warmup_ratio: 0.03
+  lr_scheduler_type: cosine
+  max_grad_norm: 1.0
+  bf16: true
+  fp16: false
+  gradient_checkpointing: true
+  max_seq_length: 1024
+  logging_steps: 20
+  save_steps: 500
+  save_total_limit: 2
+  eval_strategy: steps
+  eval_steps: 500
+  load_best_model_at_end: true
+  metric_for_best_model: eval_loss
+  greater_is_better: false
+  report_to: tensorboard
+  dataloader_num_workers: 4
+  remove_unused_columns: false
+
+# ------- Evaluation -------
+eval:
+  generation:
+    max_new_tokens: 64
+    do_sample: false
+    num_beams: 1
+    temperature: 1.0
+  parse:
+    style: list                 # must agree with data.prompt_style
+  metrics:
+    - micro_f1
+    - macro_f1
+    - per_class_f1

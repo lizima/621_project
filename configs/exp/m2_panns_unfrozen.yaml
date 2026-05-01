@@ -1,0 +1,13 @@
+# M2: PANNs (Cnn14) · UNFROZEN encoder · one-stage tuning
+# Same as m1_panns.yaml but encoder.freeze: false
+exp_name: m2_panns_unfrozen
+
+encoder:
+  name: panns
+  ckpt: checkpoints/encoders/Cnn14_mAP=0.431.pth
+  freeze: false              # M2 toggle
+  sample_rate: 32000
+  output_dim: 2048
+
+training:
+  stages: [downstream]

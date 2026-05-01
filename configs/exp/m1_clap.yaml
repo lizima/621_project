@@ -1,0 +1,12 @@
+# M1: CLAP (LAION HTSAT-base, 630k-audioset-best) · frozen encoder · one-stage tuning
+exp_name: m1_clap
+
+encoder:
+  name: clap
+  ckpt: third_party/encoders/CLAP/src/laion_clap/630k-audioset-best.pt
+  freeze: true
+  sample_rate: 48000
+  output_dim: 768            # HTSAT audio_branch hidden size (frame-level)
+
+training:
+  stages: [downstream]

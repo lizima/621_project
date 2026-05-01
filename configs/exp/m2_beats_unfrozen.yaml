@@ -1,0 +1,12 @@
+# M2: BEATs · UNFROZEN encoder · one-stage tuning
+exp_name: m2_beats_unfrozen
+
+encoder:
+  name: beats
+  ckpt: checkpoints/encoders/BEATs_iter3_plus_AS2M.pt
+  freeze: false              # M2 toggle
+  sample_rate: 16000
+  output_dim: 768
+
+training:
+  stages: [downstream]

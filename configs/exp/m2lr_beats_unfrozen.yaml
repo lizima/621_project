@@ -1,0 +1,13 @@
+# M2-LR: BEATs UNFROZEN with encoder LR scaled to 1e-5
+exp_name: m2lr_beats_unfrozen
+
+encoder:
+  name: beats
+  ckpt: checkpoints/encoders/BEATs_iter3_plus_AS2M.pt
+  freeze: false
+  sample_rate: 16000
+  output_dim: 768
+
+training:
+  stages: [downstream]
+  encoder_lr_scale: 0.1

@@ -1,0 +1,15 @@
+# M2-LR: PANNs UNFROZEN with encoder LR scaled to 1e-5 (rest stays at 1e-4)
+# Tests the hypothesis from M2: was the regression in BEATs/CLAP caused by
+# the single uniform LR being too aggressive for the encoder?
+exp_name: m2lr_panns_unfrozen
+
+encoder:
+  name: panns
+  ckpt: checkpoints/encoders/Cnn14_mAP=0.431.pth
+  freeze: false
+  sample_rate: 32000
+  output_dim: 2048
+
+training:
+  stages: [downstream]
+  encoder_lr_scale: 0.1   # encoder learns at 1e-5; connector + LoRA stay at 1e-4

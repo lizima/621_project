@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.env
+
+# Outputs / artefacts
+outputs/
+runs/
+wandb/
+*.log
+
+# Data prep cache
+data/prepared/
+data/cache/
+
+# Editor
+.vscode/
+.idea/
+
+# Big files we never want to commit
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.safetensors
+# (but keep the tracked encoder checkpoints under checkpoints/encoders/ untouched
+#  by NOT relying on git for them — just don't `git add` that dir)
+
+openmic-2018/
+third_party/
+checkpoints/

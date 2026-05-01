@@ -1,0 +1,13 @@
+# M1: PANNs (Cnn14) · frozen encoder · one-stage tuning
+# Inherits configs/base.yaml; only fields below override.
+exp_name: m1_panns
+
+encoder:
+  name: panns
+  ckpt: checkpoints/encoders/Cnn14_mAP=0.431.pth
+  freeze: true
+  sample_rate: 32000
+  output_dim: 2048           # conv_block6 frame-level features (time-pooled over freq)
+
+training:
+  stages: [downstream]

@@ -1,0 +1,13 @@
+# M2-LR: CLAP UNFROZEN with encoder LR scaled to 1e-5
+exp_name: m2lr_clap_unfrozen
+
+encoder:
+  name: clap
+  ckpt: third_party/encoders/CLAP/src/laion_clap/630k-audioset-best.pt
+  freeze: false
+  sample_rate: 48000
+  output_dim: 768
+
+training:
+  stages: [downstream]
+  encoder_lr_scale: 0.1

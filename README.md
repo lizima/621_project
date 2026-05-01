@@ -13,9 +13,16 @@ for Instrument Recognition"* (MUMT 621).
 
 ## Milestones
 
-- **M1 (current scope)**: three encoders × `frozen + one-stage` tuning, no separate
+- **M1**: three encoders × `frozen + one-stage` tuning, no separate
   connector pretraining. Report micro/macro F1 on OpenMIC-2018 `split01_test`.
-- **M2 (interface ready)**: flip `encoder.freeze` in the YAML — no code change.
+- **M2**: flip `encoder.freeze` in the YAML — no code change.
+- **M2-LR**: same as M2 with `training.encoder_lr_scale: 0.1` (encoder
+  LR = 1e-5; head + LoRA stay at 1e-4) to test whether the M2 regression
+  is LM-CE-induced or just a uniform-LR artifact.
+- **Encoder-only baselines (§6.5)**: each encoder + `mean-pool over T + Linear(D, 20)`
+  trained with masked BCE on the same partitions. Two settings — *probe* (frozen
+  encoder, head-only) and *FT* (unfrozen encoder, per-group LR). Decouples
+  "encoder representation quality" from "audio-LM stack quality."
 - **M3 (interface ready)**: prepend an `alignment` stage to `training.stages` —
   no code change in the model, only an alignment-stage trainer hook.
 
@@ -28,21 +35,25 @@ for Instrument Recognition"* (MUMT 621).
 ├── configs/
 │   ├── base.yaml                      # shared defaults (LLM, optim, data, eval)
 │   └── exp/
-│       ├── m1_panns.yaml              # PANNs · frozen · one-stage
-│       ├── m1_beats.yaml              # BEATs · frozen · one-stage
-│       └── m1_clap.yaml               # CLAP  · frozen · one-stage
+│       ├── m1_{panns,beats,clap}.yaml         # M1: encoder frozen, audio-LM
+│       ├── m2_{panns,beats,clap}_unfrozen.yaml # M2: encoder unfrozen, uniform LR
+│       ├── m2lr_{panns,beats,clap}_unfrozen.yaml # M2-LR: per-group LR (encoder/10)
+│       ├── probe_{panns,beats,clap}.yaml       # §6.5: linear probe (no LLM)
+│       └── ft_{panns,beats,clap}.yaml          # §6.5: encoder fine-tune (no LLM)
 ├── src/
 │   ├── data/                          # OpenMIC loader + instruction prompts + collator
 │   ├── encoders/                      # AudioEncoder protocol + {panns,beats,clap}
 │   ├── connectors/                    # MLP projector
 │   ├── models/                        # AudioLM = encoder + connector + Qwen LLM
+│   ├── baseline/                      # §6.5: multi-label dataset + linear head
 │   ├── training/                      # Trainer; two_stage stub for M3
 │   ├── eval/                          # decode → parse → multi-label F1
 │   └── utils/                         # config, logging, seed
 ├── scripts/
 │   ├── prepare_openmic.py             # one-shot: CSV → instruction-style JSON
-│   ├── train.py                       # accelerate launch entrypoint
-│   └── evaluate.py
+│   ├── train.py                       # audio-LM trainer (M1/M2/M2-LR)
+│   ├── evaluate.py                    # audio-LM evaluator
+│   └── baseline.py                    # §6.5: probe + FT in one entrypoint
 ├── third_party/encoders/              # vendored encoder source (not editable installs)
 │   ├── audioset_tagging_cnn/          # PANNs
 │   ├── beats/
@@ -79,6 +90,7 @@ for Instrument Recognition"* (MUMT 621).
 | 7 | M1 full runs: PANNs, BEATs, CLAP | comparison table of micro/macro F1 |
 | 8 | (M2) flip `encoder.freeze: false` | re-run, re-table |
 | 9 | (M3) `training.stages: [alignment, downstream]` + alignment data | re-run, re-table |
+| 10 | §6.5 baseline: `scripts/baseline.py` + `probe_*` / `ft_*` configs | probe + FT F1 alongside M1/M2/M2-LR |
 
 ## Open decisions (already settled with user)
 
@@ -113,6 +125,31 @@ For sanity-checking the pipeline on a tiny subset first:
 ```bash
 python scripts/train.py --config configs/exp/m1_panns.yaml --mini 100 --epochs 5
 ```
+
+### §6.5 encoder-only baselines (no LLM)
+
+Linear probe (frozen encoder + Linear(D, 20)) and encoder-finetune
+(unfrozen encoder, per-group LR) share one entrypoint:
+
+```bash
+# linear probe — frozen encoder
+CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/probe_panns.yaml
+CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/probe_beats.yaml
+CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/probe_clap.yaml
+
+# encoder fine-tune — unfrozen, encoder LR = head LR / 10
+CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/ft_panns.yaml
+CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/ft_beats.yaml
+CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/ft_clap.yaml
+
+# second seed
+CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/probe_beats.yaml --seed 43
+```
+
+Train + final test eval happen in the same script. Per-experiment outputs
+under `outputs/<exp_name>[<_seed{N}>]/`:
+- `baseline_state.pt` — head weights + (FT only) tuned encoder weights + per-epoch val history
+- `predictions.json`, `metrics.json` — same schema as the audio-LM `final_adapter/eval/*.json`
 
 ## M1 results (RQ1: encoder choice — frozen, one-stage)
 

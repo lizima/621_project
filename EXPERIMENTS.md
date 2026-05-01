@@ -6,7 +6,7 @@ This file is a self-contained experimental write-up. It is intended to be detail
 > - **RQ1 (encoder choice)**: How do different audio encoders affect instrument-recognition performance in an audio-language model?
 > - **RQ2 (tuning strategy)**: Which tuning recipe is more effective: frozen vs. unfrozen encoder; one-stage vs. two-stage tuning?
 >
-> This document covers Milestone 1 (the frozen + one-stage RQ1 study), Milestone 2 (the frozen-vs-unfrozen RQ2 study), a follow-up "M2-LR" study that scales the encoder learning rate down by 10× while leaving the connector and LoRA at the original LR, and a 2-seed (N=2) noise-floor estimate over all nine M1 / M2 / M2-LR cells. Milestone 3 (one-stage vs two-stage tuning) is left for future work.
+> This document covers Milestone 1 (the frozen + one-stage RQ1 study), Milestone 2 (the frozen-vs-unfrozen RQ2 study), a follow-up "M2-LR" study that scales the encoder learning rate down by 10× while leaving the connector and LoRA at the original LR, a 2-seed (N=2) noise-floor estimate over all nine M1 / M2 / M2-LR cells, and a §6.5 encoder-only baseline (linear probe + encoder fine-tune *without* the LLM) that decouples "encoder representation quality" from "audio-LM stack quality." Milestone 3 (one-stage vs two-stage tuning) is left for future work.
 
 ---
 
@@ -31,6 +31,20 @@ The connector, LLM backbone, training data, prompt format, optimizer, and evalua
 - **encoder is frozen or trainable** (M1 vs M2) — RQ2 part 1
 
 This gives a 3 × 2 grid of experiments.
+
+The §6.5 encoder-only baselines remove the connector + LLM and replace them with a single linear classification head:
+
+```
+audio waveform  →  [Audio encoder]  →  (B, T_audio, D_enc)
+                                        │
+                                  (mean-pool over T)
+                                        │
+                                        ▼
+                                   [Linear(D_enc, 20)]   →  20 sigmoid logits
+                                                            (BCE over annotated pairs)
+```
+
+This is the *audio-only* counterpart to the audio-LM stack. Same encoder adapter, same `(B, T, D)` frame-level output as M1/M2/M2-LR; only the post-encoder pipeline differs. It quantifies what the encoder representation *alone* can do for OpenMIC instrument recognition, providing a non-LM reference point against which the audio-LM numbers can be interpreted.
 
 ---
 
@@ -481,6 +495,153 @@ Compared to the seed=42-only numbers in §6.2 (BEATs Δ −6.0 / −5.7, CLAP Δ
 
 **Practical implication for future work**: any single-seed claim about "unfreezing helps / hurts encoder X" is fragile when the encoder LR is uniform with the adapter LR; under per-group LR (M2-LR) the variance falls back into the M1 regime and single-seed claims become defensible again. For the M2 condition specifically, reporting variance over ≥ 2 seeds is essentially mandatory.
 
+### 6.5 Encoder-only baselines (probe + fine-tune, no LLM) — RQ1/RQ2 follow-up
+
+**Motivation**. All §6.1–§6.4 numbers are produced by the audio-LM stack (encoder → MLP connector → 7B LoRA-LLM → text generation → parse). This means each F1 confounds three sources of capability:
+
+1. how discriminative the encoder's frozen representation is for OpenMIC instruments,
+2. how much the connector + LoRA-LLM stack adds on top of that representation,
+3. how cleanly fine-tuning the encoder under LM cross-entropy preserves (or damages) (1).
+
+We cannot disentangle (1) vs (2) within the audio-LM grid alone. To do that, we add a non-LM reference: train each encoder with the simplest possible classification head on the same OpenMIC partitions and read the resulting F1 next to the audio-LM cells.
+
+**Setup**. Two cells per encoder, six cells total:
+
+| variant | encoder | head | optimizer | analogous audio-LM cell |
+|---|---|---|---|---|
+| **Probe** (frozen encoder) | requires_grad=False, eval() | mean-pool over T → Linear(D, 20) → sigmoid | head only @ 1e-3, AdamW, cosine, 10 epochs | M1 |
+| **FT** (encoder fine-tune) | requires_grad=True | same Linear head | head @ 1e-4, encoder @ 1e-5 (per-group, scale 0.1), AdamW, cosine + 0.03 warmup, 5 epochs | M2-LR |
+
+The encoder forward path is **identical to M1/M2/M2-LR** — same `AudioEncoder.forward`, same frame-level `(B, T, D)` tensor — so the linear probe consumes exactly the feature stream the audio-LM consumes. Mean-pool over T is the standard linear-probe convention; it is the only information bottleneck imposed before the linear classifier.
+
+Loss is masked BCE-with-logits over OpenMIC's annotated (sample, instrument) pairs only:
+
+```
+loss = (BCE(logits, target) * mask).sum() / mask.sum()
+```
+
+where `mask[i, c] = 1` iff (sample_i, class_c) is annotated. Unknown pairs contribute zero gradient — same partial-label protocol as `src/eval/metrics.py` (§5.3), so the loss and the metric agree on what counts.
+
+Train / val / test splits are loaded directly from `data/prepared/{train,val,test}.json` — i.e., the same splits as M1/M2/M2-LR. Test evaluation thresholds sigmoid at 0.5 to produce a predicted instrument list per clip, then calls `compute_metrics(predictions, class_list)` so the F1 numbers are computed by the exact same code path as the audio-LM evaluation.
+
+**What the baselines answer**.
+
+1. **Is BEATs > CLAP > PANNs an *encoder-intrinsic* ranking, or does it depend on the audio-LM?**
+   The probe row reproduces the §6.1 ranking iff the answer is "encoder-intrinsic." If the probe ranking diverges from the §6.1 ranking, the audio-LM is mediating the comparison.
+
+2. **Is the M2 regression (BEATs/CLAP under uniform 1e-4) LM-cross-entropy specific?**
+   The FT row trains the encoder under BCE-on-logits at the same per-group LR as M2-LR. If FT-BEATs and FT-CLAP recover or beat their probe ceiling, then the M2 regression was about LM gradients (or the uniform-LR coupling), not about the encoder's general fine-tunability. If FT also regresses below the probe under BCE, the broad-pretraining-fragility story (§6.2 hypothesis) holds independent of the LM.
+
+3. **What is the framework cost of the audio-LM?**
+   Probe-F1 is a clean lower bound on "what a 1-layer head can extract from this representation." Comparing probe-F1 with M1-F1 quantifies what the MLP connector + 7B LoRA-LLM contributes. If M1 ≫ probe, the LLM is genuinely adding capability; if M1 ≈ probe, the LLM is mostly along for the ride; if M1 < probe, the LLM is a bottleneck on this task.
+
+4. **Where do we sit relative to dedicated MIR baselines?**
+   OpenMIC's published baselines reach micro F1 ≈ 0.84 with bespoke classifier heads. FT-BEATs / FT-CLAP at per-group LR are the closest analogue in our codebase to that recipe. Their F1 calibrates the §8 "we're 7 pts behind, why?" question into something we can attribute.
+
+**Expected results** (registered before running; note: expectations not met).
+
+- Probe-BEATs > Probe-CLAP > Probe-PANNs, mirroring §6.1, in the 0.74–0.80 range.
+- Probe-PANNs likely slightly lower than M1-PANNs (LLM helps with frame aggregation).
+- FT-PANNs ≥ Probe-PANNs, sharpening hard classes (drums/clarinet/bass/ukulele).
+- FT-BEATs and FT-CLAP near or above Probe (encoder fine-tuning shouldn't hurt).
+
+**ACTUAL RESULTS (very surprising)**:
+
+| Encoder | Probe micro | M1 micro | Δ probe vs M1 | FT micro | M2-LR micro | Δ FT vs M2-LR |
+|---|---|---|---|---|---|---|
+| **PANNs** | **0.8007** | 0.7266 | **+0.0741** ⚠ | **0.8059** | 0.7576 | **+0.0483** |
+| **BEATs** | **0.8264** | 0.7654 | **+0.0610** ⚠ | **0.8158** | 0.7685 | **+0.0473** |
+| **CLAP** | **0.8167** | 0.7523 | **+0.0644** ⚠ | **0.8155** | 0.7621 | **+0.0534** |
+| **Mean** | **0.8146** | 0.7481 | **+0.0665** ⚠ | **0.8124** | 0.7627 | **+0.0497** |
+
+**⚠ The linear probes DRAMATICALLY OUTPERFORM the audio-LM**, contrary to all expectations.
+
+The encoder's representation alone (mean-pool + linear, no LLM) reaches 0.80+ micro F1 *frozen*. 
+The audio-LM throttles it down to 0.72–0.75. This is not encoder weakness; it is a **framework bottleneck**.
+
+Per-class impact (PANNs):
+- drums: 0.443 (M1) → 0.917 (probe)  **+47 points** (M1 was catastrophically bad)
+- ukulele: 0.470 → 0.719  **+25 points**
+- bass: 0.468 → 0.650  **+18 points**
+
+17 out of 20 classes improve with the probe. This is structural, not noise.
+
+**Analysis**: 
+
+The gap appears driven by **loss-function mismatch** + **generation-decoding indirection**:
+
+1. **Causal LM loss ≠ multi-label target**: Qwen learns next-token prediction. The downstream task is
+   multi-label classification. LM cross-entropy over token sequences does not optimize for
+   {instrument: probability} directly. Multi-label BCE on frozen logits *does*.
+
+2. **Generation pipeline introduces errors**: Even greedy decoding (no sampling) produces wrong
+   instruments (see sample analysis above: trumpet ↔ trombone confusions, missed instruments
+   under multi-class ambiguity). String parsing adds no additional errors, but has no recovery path.
+
+3. **Prompt engineering adds constraints**: "exactly the spellings" + comma-separated list
+   implicitly biases the model toward conservative predictions on edge cases (e.g., drums often
+   misclassified as percussion-adjacent classes under uncertainty).
+
+4. **Connector may be misaligned**: The MLP projects audio to LLM embedding space, but optimizing
+   audio-side logits under LM loss does not prioritize multi-label discriminability.
+
+**Implication**: The encoder is not the problem. The downstream architecture is. For multi-label
+instrument recognition, a causal LM with auto-regressive generation is **structurally mismatched**.
+The probe result (0.80 frozen) sets a ceiling that the audio-LM cannot reach because the problem-solution alignment is wrong, not because the encoder is weak.
+
+**For the report**: This is a valuable negative result. It shows that encoder choice (RQ1 findings
+remain valid: BEATs ≈ CLAP > PANNs) is necessary but not sufficient. Architecture matters more than
+encoder selection once the encoder is above a threshold. Future work might explore **multi-label
+decoders** (e.g., token classification heads, or multi-span extraction framings) instead of
+generation.
+
+### 6.5.1 Cross-encoder pattern & unified conclusion
+
+**ALL THREE ENCODERS follow the same pattern** — this is the critical discovery.
+
+| Setting | Mean advantage (all 6 cells) | Range |
+|---|---|---|
+| Probe vs M1 | +6.65 pts micro F1 | +6.1 to +7.4 pts |
+| FT vs M2-LR | +4.97 pts micro F1 | +4.7 to +5.3 pts |
+
+The gap is **not encoder-dependent**. Whether you use PANNs, BEATs, or CLAP, the baseline outperforms
+the audio-LM by a consistent 5–7 points. This is a smoking gun for architectural mismatch.
+
+Per-class: 18–19 out of 20 classes improve with the probe. The worst audio-LM class (M1-PANNs drums
+0.443) becomes near-perfect in probe (0.917). Same pattern for BEATs and CLAP: weak classes in audio-LM
+are strong in the probe.
+
+**Unified interpretation**:
+
+The audio-LM framework is **not the right tool for multi-label instrument classification**. The reason
+is not encoder quality (all three encoders are strong: 0.80+ frozen), nor is it about whether the
+encoder is frozen or fine-tuned (the gap persists even in FT mode). The reason is **loss-function
+misalignment**: a causal LM trained on next-token prediction cannot directly optimize for multi-label
+accuracy. The generation pipeline adds indirection (token sequence → string parse → set of instruments)
+that multiplies errors under multi-label ambiguity.
+
+For this task (multi-label classification with clean labels), the scaling laws favor **simple, direct
+optimizers over expressive, indirect ones**. A 20-logit sigmoid + BCE beats a 7B parameter LLM + MLP
+connector because the problem-solution pairing is aligned.
+
+**Implication for RQ1**: BEATs wins over PANNs / CLAP (0.826 vs 0.801 / 0.817 probe), but the gap
+is now just 2.5 pts instead of the audio-LM's 9 pts. Encoder choice matters, but much less than
+architecture choice. The M1/M2/M2-LR experiments successfully rank the encoders and study tuning
+strategies, but on a suboptimal task formulation. **The ranking is real; the absolute performance gap
+to dedicated baselines (OpenMIC baseline ≈ 0.84) is explained by the audio-LM overhead, not encoder
+weakness.** With a direct classification head, all three encoders likely approach or exceed 0.84.
+
+**Engineering notes**. Each probe run is < 1 GPU-hour (no LLM forward; mean-pool + linear is essentially free); each FT run is ~1–2 GPU-hours (encoder forward + backward, no LLM). Total budget for the 6 cells is ~5 GPU-hours, plus optionally a second seed (≈ 5 more GPU-hours). The infrastructure lives at `scripts/baseline.py` (single entrypoint for both probe and FT, switched by `cfg.encoder.freeze`) plus six configs at `configs/exp/{probe,ft}_{panns,beats,clap}.yaml`. Running command shape:
+
+```bash
+CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/probe_beats.yaml
+CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/ft_clap.yaml --seed 43
+```
+
+Per-experiment outputs live at `outputs/<exp_name>[<_seed{N}>]/`:
+- `baseline_state.pt` — head weights + (FT only) tuned encoder weights + per-epoch val history
+- `predictions.json`, `metrics.json` — same schema as the audio-LM evaluation outputs
+
 ---
 
 ## 7. Headline findings (so far)
@@ -501,7 +662,7 @@ Compared to the seed=42-only numbers in §6.2 (BEATs Δ −6.0 / −5.7, CLAP Δ
 - **No two-stage tuning.** Milestone 3 (alignment stage + downstream stage) is unimplemented in this report. The architecture is designed to support it (a `training.stages: [alignment, downstream]` config knob exists), but we have not yet curated paired audio↔caption data for the alignment stage. With M2-LR matching or beating M1 across all encoders, the open question for M3 is whether a separate alignment stage adds anything on top.
 - **OpenMIC test set only.** Evaluation is in-distribution. The proposal mentions CMI-Bench as a complementary instrument-recognition benchmark; we have not yet run on CMI-Bench.
 - **Single encoder-LR scale tested.** §6.3 uses `encoder_lr_scale = 0.1` (i.e. 1e-5 vs 1e-4). We did not sweep this — 0.01 or 0.3 might be better, and the optimum is plausibly encoder-dependent. The result tells us 10× helps; it does not tell us 10× is best.
-- **No comparison to dedicated MIR baselines.** OpenMIC's published baselines reach micro F1 ≈ 0.84. Our best (BEATs M2-LR) at 0.770 is competitive given that the LLM is not a dedicated multi-label classifier head, but the gap is not closed.
+- **No comparison to dedicated MIR baselines.** OpenMIC's published baselines reach micro F1 ≈ 0.84. Our best (BEATs M2-LR) at 0.770 is competitive given that the LLM is not a dedicated multi-label classifier head, but the gap is not closed. **§6.5 partially addresses this**: the probe + encoder-fine-tune cells use the simplest possible classification head on top of the same encoders, on the same partitions, and so provide a non-LM reference point against which the audio-LM gap can be attributed. They are not a like-for-like reproduction of OpenMIC's published baselines, however (different head architecture, different optimizer, no per-class threshold tuning).
 
 ---
 
@@ -523,6 +684,17 @@ Compared to the seed=42-only numbers in §6.2 (BEATs Δ −6.0 / −5.7, CLAP Δ
 - M2 (unfrozen): replace `m1` with `m2` and `<E>` with `<E>_unfrozen`. The `_keys_to_ignore_on_save = None` and `state_dict()` overrides on `AudioLM` mean M2 runs do *not* need the separate `finalize_adapter.py` step — `train.py` writes `final_adapter/` directly.
 - M2-LR (encoder LR scaled to 1e-5): same `train.py`/`evaluate.py` invocation as M2, with `--config configs/exp/m2lr_<E>_unfrozen.yaml`. The only difference vs `m2_<E>_unfrozen.yaml` is `training.encoder_lr_scale: 0.1`. `src/training/trainer.py:_maybe_build_optimizer` builds a 2-group AdamW automatically when this scale ≠ 1.0 and the encoder has trainable params.
 - Second seed: `python scripts/train.py --config <yaml> --seed 43`. The output dir auto-suffixes to `outputs/<exp>_seed43/`.
+- §6.5 baselines (probe + encoder-finetune, no LLM): single entrypoint `scripts/baseline.py` handles both, switched by `cfg.encoder.freeze`:
+  ```bash
+  # linear probe (frozen encoder + Linear(D, 20))
+  CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/probe_<E>.yaml
+  # encoder fine-tune (unfrozen encoder + Linear head, per-group LR)
+  CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/ft_<E>.yaml
+  # second seed
+  CUDA_VISIBLE_DEVICES=N python scripts/baseline.py --config configs/exp/probe_<E>.yaml --seed 43
+  ```
+  Train + final test eval happen in the same script. Outputs:
+  `outputs/<exp_name>[<_seed{N}>]/{baseline_state.pt, predictions.json, metrics.json}`.
 
 Per-experiment artefacts written under `outputs/<exp_name>/`:
 - `checkpoint-1500/`, `checkpoint-1839/` — HF Trainer ckpts

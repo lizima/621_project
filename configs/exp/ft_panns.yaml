@@ -1,0 +1,26 @@
+# Encoder fine-tune baseline: PANNs UNFROZEN + Linear(2048, 20), per-group LR.
+# Mirrors the M2-LR audio-LM recipe (encoder LR = head LR / 10) so the
+# baseline corresponds directly to the best audio-LM tuning condition.
+exp_name: ft_panns
+
+encoder:
+  name: panns
+  ckpt: checkpoints/encoders/Cnn14_mAP=0.431.pth
+  freeze: false
+  sample_rate: 32000
+  output_dim: 2048
+
+training:
+  stages: [downstream]
+  num_epochs: 5
+  per_device_train_batch_size: 32
+  per_device_eval_batch_size: 64
+  gradient_accumulation_steps: 1
+  learning_rate: 1.0e-4         # head LR
+  encoder_lr_scale: 0.1         # encoder LR = 1.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.03
+  lr_scheduler_type: cosine
+  max_grad_norm: 1.0
+  logging_steps: 50
+  dataloader_num_workers: 4

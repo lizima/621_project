@@ -1,0 +1,27 @@
+# Linear probe baseline: CLAP (HTSAT-tiny) frozen + mean-pool over T + Linear(768, 20).
+# Same train/val/test partitions as M1, masked-BCE over annotated pairs.
+# CLAP's fine_grained_embedding has a fixed T=1024 regardless of audio length;
+# memory budget per batch is therefore similar to BEATs.
+exp_name: probe_clap
+
+encoder:
+  name: clap
+  ckpt: third_party/encoders/CLAP/src/laion_clap/630k-audioset-best.pt
+  freeze: true
+  sample_rate: 48000
+  output_dim: 768
+
+training:
+  stages: [downstream]
+  num_epochs: 10
+  per_device_train_batch_size: 16
+  per_device_eval_batch_size: 32
+  gradient_accumulation_steps: 1
+  learning_rate: 1.0e-3      # head-only LR; encoder LR irrelevant (frozen)
+  encoder_lr_scale: 1.0
+  weight_decay: 0.01
+  warmup_ratio: 0.0
+  lr_scheduler_type: cosine
+  max_grad_norm: 1.0
+  logging_steps: 50
+  dataloader_num_workers: 4

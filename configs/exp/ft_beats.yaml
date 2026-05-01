@@ -1,0 +1,25 @@
+# Encoder fine-tune baseline: BEATs UNFROZEN + Linear(768, 20), per-group LR.
+# Mirrors the M2-LR audio-LM recipe (encoder LR = head LR / 10).
+exp_name: ft_beats
+
+encoder:
+  name: beats
+  ckpt: checkpoints/encoders/BEATs_iter3_plus_AS2M.pt
+  freeze: false
+  sample_rate: 16000
+  output_dim: 768
+
+training:
+  stages: [downstream]
+  num_epochs: 5
+  per_device_train_batch_size: 16
+  per_device_eval_batch_size: 32
+  gradient_accumulation_steps: 1
+  learning_rate: 1.0e-4         # head LR
+  encoder_lr_scale: 0.1         # encoder LR = 1.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.03
+  lr_scheduler_type: cosine
+  max_grad_norm: 1.0
+  logging_steps: 50
+  dataloader_num_workers: 4

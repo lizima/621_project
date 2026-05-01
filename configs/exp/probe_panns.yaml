@@ -1,0 +1,25 @@
+# Linear probe baseline: PANNs frozen + mean-pool over T + Linear(2048, 20).
+# Same train/val/test partitions as M1, masked-BCE over annotated pairs.
+exp_name: probe_panns
+
+encoder:
+  name: panns
+  ckpt: checkpoints/encoders/Cnn14_mAP=0.431.pth
+  freeze: true
+  sample_rate: 32000
+  output_dim: 2048
+
+training:
+  stages: [downstream]
+  num_epochs: 10
+  per_device_train_batch_size: 64
+  per_device_eval_batch_size: 128
+  gradient_accumulation_steps: 1
+  learning_rate: 1.0e-3      # head-only LR; encoder LR irrelevant (frozen)
+  encoder_lr_scale: 1.0
+  weight_decay: 0.01
+  warmup_ratio: 0.0
+  lr_scheduler_type: cosine
+  max_grad_norm: 1.0
+  logging_steps: 50
+  dataloader_num_workers: 4

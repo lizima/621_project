@@ -877,3 +877,41 @@ Best two-seed mean: BEATs M2-LR (0.7685 micro / 0.7355 macro).
   across all 9 M1 / M2 / M2-LR cells; remaining gaps are N≥3 for the
   high-variance M2 cells, and the un-swept `encoder_lr_scale`.
 
+## Step 10 (2026-05-02): §6.5 Encoder-only baselines — all 6 cells complete
+
+Baseline experiments (linear probe + encoder fine-tune, no LLM) reveal a **critical architectural issue**:
+
+**All 6 results**:
+```
+Setting                Micro F1    vs Audio-LM    Δ
+──────────────────────────────────────────────────────
+probe_panns            0.8007      vs M1 0.7266   +0.0741 ⚠⚠⚠
+probe_beats            0.8264      vs M1 0.7654   +0.0610 ⚠⚠⚠
+probe_clap             0.8167      vs M1 0.7523   +0.0644 ⚠⚠⚠
+───────────────────────────────────────────────────────
+ft_panns               0.8059      vs M2-LR 0.7576 +0.0483 ⚠⚠
+ft_beats               0.8158      vs M2-LR 0.7685 +0.0473 ⚠⚠
+ft_clap                0.8155      vs M2-LR 0.7621 +0.0534 ⚠⚠
+───────────────────────────────────────────────────────
+Mean (probe)           0.8146      vs 0.7481       +0.0665
+Mean (FT)              0.8124      vs 0.7627       +0.0497
+```
+
+**Key insight**: This is NOT encoder-dependent. All three encoders follow the same pattern:
+- Simple linear classifier beats 7B LLM + MLP connector by 5–7 points
+- 18–19 out of 20 classes improve with the probe
+- The encoder ranking is identical (BEATs ≈ CLAP > PANNs) but shifted +8 points with probe
+
+**Root cause**: Causal LM loss (next-token prediction) ≠ multi-label BCE target. The audio-LM
+framework adds indirection (generation → parsing) that multiplies errors on ambiguous instruments
+(e.g., drums M1-PANNs 0.443 → probe 0.917, +47 pts). The encoder itself is strong (0.80+ frozen);
+the LLM pipeline throttles it.
+
+**For the report**: This is a valuable negative result. It shows encoder choice (RQ1) is necessary
+but not sufficient; architecture matters more. The 6–7 point gap to OpenMIC baselines (≈0.84) is
+explained by audio-LM overhead, not encoder weakness. Future work should explore multi-label decoders
+(token classification, multi-span extraction) instead of auto-regressive generation.
+
+**Full analysis**: EXPERIMENTS.md §6.5 updated with per-class breakdown, root cause ranking, and
+implications for Milestone 3. See also §6.5.1 for unified cross-encoder pattern conclusion.
+

@@ -21,6 +21,10 @@ set -euo pipefail
 PROJ_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJ_ROOT"
 
+# This project uses the `mumt621` micromamba env (peft 0.19, torch 2.11+cu128).
+# Override with $PY if you want a different interpreter.
+PY="${PY:-/datapool/data2/home/ruihan/micromamba/envs/mumt621/bin/python}"
+
 DEVICE="cuda:0"
 BATCH=4
 LIMIT=""
@@ -105,7 +109,7 @@ for cell in "${ADAPTERS[@]}"; do
     fi
     log="logs/cmi_eval/${cell}.log"
     echo "==> $(date)  $cell  →  $log"
-    if python3 scripts/evaluate_cmi.py \
+    if "$PY" scripts/evaluate_cmi.py \
             --config "$config" \
             --adapter "$adapter" \
             --task both \
@@ -114,9 +118,9 @@ for cell in "${ADAPTERS[@]}"; do
             $LIMIT \
             > "$log" 2>&1; then
         # Append a one-line summary
-        nsy_acc=$(python3 -c "import json; m=json.load(open('${nsynth_done}')); print(f\"{m['accuracy']:.4f}\")" 2>/dev/null || echo "?")
-        mtg_mic=$(python3 -c "import json; m=json.load(open('${mtg_done}'));    print(f\"{m['micro_f1']:.4f}\")" 2>/dev/null || echo "?")
-        mtg_mac=$(python3 -c "import json; m=json.load(open('${mtg_done}'));    print(f\"{m['macro_f1']:.4f}\")" 2>/dev/null || echo "?")
+        nsy_acc=$("$PY" -c "import json; m=json.load(open('${nsynth_done}')); print(f\"{m['accuracy']:.4f}\")" 2>/dev/null || echo "?")
+        mtg_mic=$("$PY" -c "import json; m=json.load(open('${mtg_done}'));    print(f\"{m['micro_f1']:.4f}\")" 2>/dev/null || echo "?")
+        mtg_mac=$("$PY" -c "import json; m=json.load(open('${mtg_done}'));    print(f\"{m['macro_f1']:.4f}\")" 2>/dev/null || echo "?")
         echo "[OK]   $cell  nsynth_acc=$nsy_acc  mtg_micro=$mtg_mic  mtg_macro=$mtg_mac" \
              | tee -a logs/cmi_eval/_summary.log
     else

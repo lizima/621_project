@@ -915,3 +915,206 @@ explained by audio-LM overhead, not encoder weakness. Future work should explore
 **Full analysis**: EXPERIMENTS.md §6.5 updated with per-class breakdown, root cause ranking, and
 implications for Milestone 3. See also §6.5.1 for unified cross-encoder pattern conclusion.
 
+## Step 11 (2026-05-02): CMI-Bench instrument eval added — data + scripts + first batch run kicked off
+
+### Why
+Proposal §4 explicitly says evaluation is on the **instrument-related subset of CMI-Bench**;
+all prior eval (Steps 1–10) was on OpenMIC `split01_test` only. EXPERIMENTS.md §8 had this
+documented as an open limitation ("OpenMIC test set only ... we have not yet run on CMI-Bench").
+Step 11 closes that gap.
+
+CMI-Bench instrument-related tasks:
+- **NSynth-Instrument** — multi-class (10 gold classes), top-1 accuracy
+- **MTG-Instrument**   — multi-label (40 gold classes), micro/macro F1
+
+### Data brought into the project tree
+```
+data/cmi/
+├── NSynth/
+│   ├── CMI_Nsynth_instrument.jsonl       # 4096 test rows (multi-class, 10 cls)
+│   └── nsynth-test/audio/*.wav           # 4096 wav, 504 MB
+└── MTG/
+    ├── CMI_MTG_instrument.jsonl          # 5115 test rows (multi-label, 40 cls)
+    └── audio-low/{XX}/{trackid}.flac     # 5115 flac, 30s 16kHz mono, 5.2 GB
+third_party/CMI-bench/                    # the upstream repo (jsonl + scripts source), 1.2 GB
+```
+
+### Where the audio came from (so future-self knows how to re-create it)
+- **NSynth-test**: `wget http://download.magenta.tensorflow.org/datasets/nsynth/nsynth-test.jsonwav.tar.gz`
+  → 350 MB tarball → 504 MB unpacked (the released `nsynth-test/audio/*.wav` matches the
+  jsonl path verbatim, no rebase needed beyond `data/cmi/NSynth/` prefix).
+- **MTG-Instrument-test**: HuggingFace `nicolaus625/CMI-bench` ships everything as a single
+  monolithic `test_data.zip` of ~58 GB (553 × 100 MB split-zip parts) — no per-task subset
+  is exposed there. The official MTG-Jamendo `download.py` only goes via 100 audio-low tar
+  buckets totalling **156 GB** (verified: instrument-test rows hit all 100 bucket suffixes
+  00–99 evenly, so "subset of buckets" doesn't shrink it).
+  Solution: **fetch each track individually from Jamendo's public CDN**, then ffmpeg cut
+  to 30 s and resample to 16 kHz mono FLAC.
+  - Endpoint (no API key needed):
+    `https://mp3l.jamendo.com/?trackid=<TID>&format=mp31&from=app-devsite` (96 kbps full track)
+  - Script: `scripts/download_mtg_instrument_test.py` (see file for retry / resume /
+    `.part` atomic-rename details). 4 workers, ~45 min for the full 5115 tracks first
+    pass; resume mode is just `--workers N` — `output_path.exists()` is the skip check.
+  - All 5115 verified after the fact: zero misses, zero <100 KB suspect files,
+    40 unique gold tags (top: piano 1627, synthesizer 1421, drums 1255, bass 1155).
+
+### New code
+| file | purpose |
+|---|---|
+| `src/data/cmi_dataset.py`  | parse CMI jsonl → `CMIRecord`, rebase paths (`data/MTG/...` → `data/cmi/MTG/...`, `.low.mp3` → `.flac`); also exports `NSYNTH_INSTRUMENT_CLASSES` (10) and `MTG_INSTRUMENT_CLASSES` (40, copied from CMI's `instrument_set`). |
+| `src/eval/cmi_metrics.py`  | `compute_nsynth_accuracy` (CMI's substring + mutual-exclusion rule), `compute_mtg_f1` (multi-label hard-match micro/macro), `predict_labels_substring` (length-sorted matching so `acousticbassguitar` doesn't double-count `bass`/`guitar`). |
+| `src/eval/cmi_decode.py`   | per-task `generate_cmi_predictions`; reuses CMI's instruction verbatim and appends `Audio: <\|audio\|>` to splice in audio embeds (one tokenization, replicated across batch — same trick as `openmic_eval.decode`). |
+| `src/eval/cmi_eval.py`     | orchestrator: `evaluate_cmi_task(...)` for one task, `evaluate_cmi_both(...)` shares one model load across NSynth+MTG (saves ~30 s per adapter). |
+| `scripts/evaluate_cmi.py`  | CLI: `--task {nsynth, mtg, both}`. Output → `<adapter>/eval_cmi_<task>/{predictions,metrics}.json`. |
+| `scripts/evaluate_cmi_all.sh` | batch wrapper for the 18-cell matrix (M1 / M2 / M2-LR × {beats, clap, panns} × seed42/43); idempotent (skips cells with existing `metrics.json`); supports `--filter`, `--device`, `--limit` (smoke), `--force`. |
+
+### How to run (commands future-self will need)
+
+```bash
+cd /datapool/data3/storage/ruihan/debug/621_project
+
+# === Smoke test (1 adapter, 8 rows each task) — start here after a fresh setup ===
+/datapool/data2/home/ruihan/micromamba/envs/mumt621/bin/python \
+    scripts/evaluate_cmi.py \
+        --config configs/exp/m1_panns.yaml \
+        --adapter outputs/m1_panns/final_adapter \
+        --task both --limit 8 --batch 4 --device cuda:1
+
+# === Single adapter, full eval (NSynth 4096 + MTG 5115; ~40-45 min) ===
+/datapool/data2/home/ruihan/micromamba/envs/mumt621/bin/python \
+    scripts/evaluate_cmi.py \
+        --config configs/exp/m2lr_beats_unfrozen.yaml \
+        --adapter outputs/m2lr_beats_unfrozen/final_adapter \
+        --task both --batch 4 --device cuda:1
+
+# === All 18 cells, single GPU (~11 h) ===
+bash scripts/evaluate_cmi_all.sh --device cuda:1
+
+# === All 18 cells, 4-GPU parallel (~3 h) — what was actually run on 2026-05-02 07:09:57 ===
+bash scripts/evaluate_cmi_all.sh --device cuda:1 --filter m1_   &
+bash scripts/evaluate_cmi_all.sh --device cuda:2 --filter m2_   &
+bash scripts/evaluate_cmi_all.sh --device cuda:3 --filter m2lr_ &
+wait
+tail -50 logs/cmi_eval/_summary.log
+```
+
+### How to monitor running jobs (no need to keep the launching shell open)
+
+```bash
+# Real-time tail of summary (file appears only after the FIRST cell completes both tasks)
+until [ -f logs/cmi_eval/_summary.log ]; do sleep 30; done
+tail -f logs/cmi_eval/_summary.log
+
+# What is each parallel wrapper currently working on (tqdm uses \r — must `tr` first)
+for log in logs/cmi_eval/m*.log; do
+  echo "=== $log ==="
+  tr '\r' '\n' < "$log" | grep -E "generate|Loading" | tail -1
+done
+
+# Are jobs still alive? (mtime within last 60 s = active)
+for log in logs/cmi_eval/m*.log; do
+  age=$(( $(date +%s) - $(stat -c %Y "$log") ))
+  printf "  age=%4ds  size=%6dB  %s\n" "$age" "$(stat -c %s "$log")" "$log"
+done
+```
+
+### Output paths
+- `outputs/<cell>/final_adapter/eval_cmi_nsynth/{predictions, metrics}.json`
+- `outputs/<cell>/final_adapter/eval_cmi_mtg/{predictions, metrics}.json`
+- `logs/cmi_eval/<cell>.log`        — full stdout/stderr (model load + tqdm + summary)
+- `logs/cmi_eval/_summary.log`      — one line per finished cell, format
+  `[OK] <cell>  nsynth_acc=0.xxxx  mtg_micro=0.xxxx  mtg_macro=0.xxxx`
+
+### Env trap (this stalled progress for ~1 h, document so it doesn't repeat)
+- **base anaconda** (`/datapool/data2/home/ruihan/anaconda3/bin/python3`) has **peft 0.11.1**
+  installed since 2024-06-06 (untouched). It cannot load any of our `final_adapter/lora/adapter_config.json`
+  files because they contain peft-≥0.13 fields (`alora_invocation_tokens`, `corda_config`,
+  `eva_config`, `lora_ga_config`, `arrow_config`, etc.) → `TypeError: LoraConfig.__init__()
+  got an unexpected keyword argument 'alora_invocation_tokens'`.
+- **mumt621** env is what training and OpenMIC eval used (peft 0.19.1, torch 2.11.0+cu128,
+  transformers 5.7.0). Two equivalent paths exist on this NFS — both have identical contents:
+  - `/datapool/data2/home/ruihan/micromamba/envs/mumt621/`  (← what `scripts/evaluate_cmi_all.sh` hardcodes in its `PY=...` line)
+  - `/datapool/data3/storage/ruihan/micromamba/envs/mumt621/` (← what the top of this PROGRESS.md mentions)
+- **Lesson**: every script that calls Python in this project **must** invoke
+  `<mumt621>/bin/python` explicitly (or be run inside an activated mumt621 shell).
+  Don't rely on the active conda env — base inherits in many shells and silently breaks loading.
+  The CMI wrapper enforces this with a hardcoded `PY="${PY:-...mumt621/bin/python}"`,
+  so it works regardless of the launching shell's active env.
+
+### Protocol decisions worth flagging in the writeup
+1. **Audio length truncation**. Training used `cfg.data.max_audio_seconds=10`. NSynth clips
+   are 4 s (zero-padded to 10 s). MTG clips on disk are 30 s (we keep only the **first 10 s**
+   to match training distribution). Proposal does not require 30 s eval; this is the safe
+   default. If we want to evaluate on full 30 s later, would need a separate eval-only
+   `max_audio_seconds=30` config + a model that's been exposed to long audio at training time
+   (current encoders all support it but training samples were 10 s).
+2. **NSynth label-space mismatch is real**. CMI-Bench's NSynth `instruction` field lists
+   `{piano, guitar, violin, cello, trumpet, saxophone, flute, clarinet, drum, bass}` as
+   the candidate set, but the actual gold labels are `{bass, brass, flute, guitar, keyboard,
+   mallet, organ, reed, string, vocal}` — overlap = **{bass, flute, guitar} only**. Even a
+   perfectly-instruction-following model is capped at ~30 % accuracy without seeing keyword
+   `keyboard/organ/reed/...` it was never told to consider. We follow CMI's protocol (gold
+   space defines accuracy), so all our NSynth numbers will be correspondingly low. Not our
+   bug — it's CMI's data design.
+3. **MTG metric**: CMI paper reports BERT/GTE-Qwen embedding ROC-AUC + PR-AUC for MTG (soft
+   semantic match). Our proposal commits to **hard-match micro/macro F1 (Sokolova & Lapalme
+   2009)**. So our MTG numbers are *not* directly comparable to the CMI leaderboard, but they
+   are directly comparable to our existing OpenMIC F1 cells. We chose hard-match for
+   interpretability and to avoid pulling in the BGE/GTE/BERT embedding stack.
+
+### Currently running (snapshot at the time this section was written)
+- **Started**: 2026-05-02 07:09:57 CST on host `b8`
+- **Layout**: 3 parallel wrappers, one per filter, separated by GPU
+  - `cuda:1` → `--filter m1_`     → 6 cells (m1_{beats,clap,panns} × seed42/43)
+  - `cuda:2` → `--filter m2_`     → 6 cells (m2_{beats,clap,panns}_unfrozen × seed42/43)
+  - `cuda:3` → `--filter m2lr_`   → 6 cells (m2lr_{beats,clap,panns}_unfrozen × seed42/43)
+- **First cell ETA**: ~07:55 (file `logs/cmi_eval/_summary.log` appears at this point)
+- **Full batch ETA**: ~11:40 (3 cells × 6 cells/wrapper × ~45 min)
+- **Sanity check**: launching shell was in `(base)` env, but `scripts/evaluate_cmi_all.sh:26`
+  hardcodes `PY=.../mumt621/bin/python`, so each subprocess runs in mumt621 — verified by
+  grepping the live log files and seeing
+  `/datapool/data2/home/ruihan/micromamba/envs/mumt621/lib/python3.10/...` in the import
+  warnings. **No re-run needed despite the wrong active env at launch.**
+- **Ctrl+C precaution**: user pressed Ctrl+C on the foreground `wait` — that interrupts
+  `wait` only, the 3 background `bash` wrappers stay alive in their own pgids. Verified
+  via NFS log mtimes (still ticking 1 s ago at the time of writing).
+
+### Batch finished 2026-05-02 ≈ 13:39 — total 18 / 18 cells done in ≈ 4 h 12 min
+- Original 4-GPU layout (started 07:09:57, used cuda:1/2/3 only, 3 GPUs idle on b8) was killed
+  ≈ 09:25 after 3 cells finished, then re-launched as 8-GPU `evaluate_cmi_redistribute.sh` at
+  09:27:47 to use all 8 b8 GPUs (cuda:0..7). Round-robin lane assignment, sequential within
+  a lane, 2 cells per lane (cuda:7 had only 1). Stagger between lane spawns added later in
+  case of NFS contention but turned out unnecessary for this run (the first 8-GPU launch hit
+  ≈ 8 min of slow simultaneous model load over NFS, then settled at ≈ 5 s/batch on MTG).
+- All 18 cells `metrics.json` written with full sample counts (NSynth 4096 / MTG 5115).
+- One-line summary lives at `logs/cmi_eval/_summary.log`.
+- Headline numbers: see EXPERIMENTS.md §6.6.1 (full grid + tables) and §7 finding 7
+  (cross-dataset takeaway in one paragraph).
+
+### Snapshot of the 18-cell grid (mean across seeds 42, 43)
+
+| | NSynth acc | MTG micro F1 | MTG macro F1 |
+|---|---|---|---|
+| **M1**     beats / clap / panns  | 0.140 / 0.180 / 0.157 | 0.210 / 0.231 / 0.231 | 0.063 / 0.064 / 0.067 |
+| **M2**     beats / clap / panns  | 0.142 / 0.171 / **0.065** | **0.090** / **0.149** / 0.220 | 0.031 / 0.043 / 0.062 |
+| **M2-LR**  beats / clap / panns  | 0.122 / 0.177 / 0.154 | 0.204 / 0.216 / 0.207 | 0.065 / 0.060 / 0.061 |
+
+Bold = catastrophic outliers (BEATs M2 / CLAP M2 collapse on MTG, mirroring §6.2 OpenMIC
+finding; PANNs M2 collapse on NSynth, novel here).
+
+### What §6.6 / §7 / §8 captured (so the conversation can be lost)
+- **EXPERIMENTS.md §6.6** (new): full setup, protocol notes (audio length, NSynth label-space
+  mismatch, hard-match-vs-BERT-AUC), the three result tables above, 5 cross-dataset findings.
+- **EXPERIMENTS.md §7 finding 7** (new bullet): one-paragraph headline of the cross-dataset
+  takeaway.
+- **EXPERIMENTS.md §8** (updated): "OpenMIC test set only" struck, replaced with two
+  residual caveats (hard-match downward bias on MTG, NSynth ~30 % accuracy ceiling).
+
+### Quick prompt to Claude if this conversation is lost
+> "We added CMI-Bench instrument eval to the project (Step 11 in PROGRESS.md). The full
+> 18-cell × 2-task batch finished 2026-05-02 ≈ 13:39. See EXPERIMENTS.md §6.6 for the
+> writeup. `logs/cmi_eval/_summary.log` has the one-line summary; per-cell metrics are at
+> `outputs/<cell>/final_adapter/eval_cmi_{nsynth,mtg}/metrics.json`. Use mumt621 env
+> (`/datapool/data2/home/ruihan/micromamba/envs/mumt621/bin/python`) for any further
+> eval — base env's peft 0.11.1 will break adapter loading."
+

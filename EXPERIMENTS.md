@@ -644,6 +644,87 @@ Per-experiment outputs live at `outputs/<exp_name>[<_seed{N}>]/`:
 
 ---
 
+### 6.6 CMI-Bench cross-dataset evaluation (proposal §4 commitment)
+
+The proposal commits to evaluating on the **instrument-related subset of CMI-Bench** (Ma et al. 2025) in addition to the in-distribution OpenMIC test set used in §6.1–§6.5. This section reports those numbers across the same 9-cell M1 / M2 / M2-LR × 3-encoder × 2-seed grid.
+
+**Two CMI-Bench tasks**:
+- **NSynth-Instrument** — 4096 test rows, single-label multi-class (10 gold classes), top-1 accuracy.
+- **MTG-Instrument**   — 5115 test rows, multi-label (40 gold classes), micro / macro F1.
+
+**Protocol notes** (matter for reading the numbers):
+
+1. **Audio length**. Models were trained with `max_audio_seconds=10`. NSynth clips are 4 s (zero-padded to 10 s); MTG clips on disk are 30 s (we keep only the **first 10 s**, matching training distribution). The proposal does not require 30-s evaluation; this is the safe default.
+
+2. **NSynth label-space mismatch (cap on attainable accuracy)**. CMI-Bench's NSynth `instruction` field lists `{piano, guitar, violin, cello, trumpet, saxophone, flute, clarinet, drum, bass}` as the candidate set, but the actual gold labels are `{bass, brass, flute, guitar, keyboard, mallet, organ, reed, string, vocal}`. **Overlap is 3 of 10 (`bass, flute, guitar`).** Even a perfectly-instruction-following model is capped at roughly 30 % accuracy without ever being told to consider keywords like `keyboard / organ / reed`. We follow CMI-Bench's protocol (gold space defines accuracy), so the absolute numbers below are correspondingly low. This is a property of CMI's data design, not of the model.
+
+3. **MTG metric choice**. CMI-Bench's paper reports ROC-AUC / PR-AUC via BERT or GTE-Qwen embedding semantic match. The **proposal commits to hard-match micro/macro F1** (Sokolova & Lapalme 2009). We report hard-match F1 here for direct comparability with §6.1–§6.4 (OpenMIC). These numbers are therefore **not directly comparable to CMI-Bench leaderboard rows**, but they are comparable across our own 9 cells and against the OpenMIC numbers in §6.1–§6.4.
+
+4. **Adapter loading is the same code path as §6.1–§6.4**. We invoke `evaluate_cmi.py` (parallel to `evaluate.py`) which reuses `src/eval/load_model.py`. The only differences are (a) records loaded from CMI's JSONL with path rebasing under `data/cmi/`, (b) per-task gold space, and (c) per-task metric.
+
+#### 6.6.1 Results
+
+Mean across two seeds (42, 43) per cell. Δseed = max − min seed value within a cell.
+
+**MTG micro F1** (multi-label main metric):
+
+| | BEATs (Δseed) | CLAP (Δseed) | PANNs (Δseed) | row mean |
+|---|---|---|---|---|
+| **M1**    | 0.210 (0.028) | 0.231 (0.030) | 0.231 (0.021) | **0.224** |
+| **M2**    | 0.090 (0.036) | 0.149 (0.049) | 0.220 (0.016) | 0.153 |
+| **M2-LR** | 0.204 (0.036) | 0.216 (0.095) | 0.207 (0.048) | 0.209 |
+
+**MTG macro F1**:
+
+| | BEATs | CLAP | PANNs |
+|---|---|---|---|
+| **M1**    | 0.063 | 0.064 | 0.067 |
+| **M2**    | 0.031 | 0.043 | 0.062 |
+| **M2-LR** | 0.065 | 0.060 | 0.061 |
+
+**NSynth top-1 accuracy** (capped ≈ 0.30 by prompt-label mismatch, see protocol note 2):
+
+| | BEATs | CLAP | PANNs |
+|---|---|---|---|
+| **M1**    | 0.140 | 0.180 | 0.157 |
+| **M2**    | 0.142 | 0.171 | **0.065** |
+| **M2-LR** | 0.122 | 0.177 | 0.154 |
+
+Per-cell numbers are saved at `outputs/<cell>/final_adapter/eval_cmi_{nsynth,mtg}/metrics.json`. A one-line-per-cell summary is in `logs/cmi_eval/_summary.log`.
+
+#### 6.6.2 Cross-dataset findings
+
+1. **M1 is the strongest milestone on MTG** (mean micro F1 = 0.224 across the 3 encoders), beating both M2 (0.153) and M2-LR (0.209). This **inverts** the OpenMIC ranking from §6.3, where M2-LR matched or slightly beat M1. The simplest reading: encoder fine-tuning helps in-distribution (OpenMIC) but does not transfer to a held-out instrument-recognition dataset like MTG-Jamendo. The encoder representation absorbs OpenMIC-specific cues that the frozen-encoder M1 setting does not over-write.
+
+2. **The M2 catastrophic-instability finding from §6.2 is reproduced and amplified on MTG**:
+   - BEATs M2 micro F1 = **0.090** vs M1 0.210 (collapse of −57 % relative)
+   - CLAP  M2 micro F1 = **0.149** vs M1 0.231 (collapse of −35 %)
+   - **PANNs M2 does not collapse on MTG** (0.220 vs 0.231) — same robustness pattern as in OpenMIC §6.2.
+   - **M2-LR partially recovers BEATs and CLAP** (mean 0.209 vs M1 0.224 vs M2 0.153), confirming §6.3's headline (the M2 regression is an LR problem, not an encoder problem) on a second dataset.
+
+3. **PANNs has a single catastrophic outlier — but on NSynth, not MTG**. M2 PANNs NSynth accuracy = **0.065** (mean across 2 seeds), an order of magnitude below all other PANNs cells (M1 0.157, M2-LR 0.154). On MTG, PANNs M2 is in-line with M1 (0.220 / 0.231). The mode of failure flips with the task; this is a separate phenomenon from the BEATs/CLAP M2 collapse on MTG, and worth a single-cell qualitative inspection (looking at the actual generations) before drawing a stronger conclusion.
+
+4. **Encoder ranking is not invariant across datasets**:
+   - **OpenMIC M1** (§6.1):  BEATs (0.768) > CLAP (0.752) > PANNs (0.727) — PANNs trails by ~5 micro pts
+   - **CMI MTG M1**:          PANNs (0.231) ≈ CLAP (0.231) > BEATs (0.210) — three encoders nearly tied; PANNs caught up
+   - **CMI NSynth M1**:       CLAP (0.180) > PANNs (0.157) > BEATs (0.140)
+
+   The relative weakness of PANNs on OpenMIC is not a property of the encoder per se — it appears to reflect class-distribution overlap between PANNs' AudioSet-supervised pretraining and OpenMIC's specific 20-class set rather than a generic "PANNs is weakest". CLAP shows the most consistent ranking position across the three datasets.
+
+5. **Seed variance on CMI-MTG is comparable to OpenMIC's, with the same M2 outlier behavior**. M1 / M2-LR Δseed micro F1 are mostly 0.02–0.05 (in line with §6.4's 0.01-pt OpenMIC noise floor scaled up by the smaller absolute numbers). M2-CLAP shows the largest spread of 0.095 — the same two-seed instability §6.4 documented on OpenMIC, here visible across both datasets.
+
+#### 6.6.3 Caveats
+
+- **Hard-match F1 is conservative.** A free-text prediction `"electric guitar"` for gold `electricguitar` is correctly handled (we lower-case and strip `_- '`), but a creative prediction like `"distorted guitar"` is parsed as containing only `guitar` (one of the 40 classes), missing nuance the BERT-AUC approach would have captured. This downward-biases all CMI-MTG numbers relative to CMI-Bench's own paper. The bias is uniform across our 18 cells, so cross-cell comparisons within this section are valid, but absolute MTG numbers should not be compared against the CMI-Bench leaderboard.
+
+- **Single 10-s window.** MTG audio-low clips are 30 s; we evaluate only the first 10 s, matching the training input. A model trained with `max_audio_seconds=30` and a longer-context audio encoder would likely score higher on MTG. Out of scope for this proposal.
+
+- **No M3 (two-stage) cells.** §6.6 covers only the M1 / M2 / M2-LR cells; M3 remains unrun per §8.
+
+- **Engineering**. Total wall-clock for the full 18-cell × 2-task batch was ≈ 4 h 12 min on 8 × A100 80 GB (cuda:0..7), round-robin one cell-pair per GPU lane (most lanes get 2 cells). Average per-cell time ≈ 1 h 45 min (NSynth ≈ 25 min + MTG ≈ 80 min model-loaded). Driver scripts: `scripts/evaluate_cmi.py` (single adapter, supports `--task both` to amortize one model load over both tasks) and `scripts/evaluate_cmi_redistribute.sh` (round-robin assigns cells to a configurable GPU set, lanes run sequentially within a GPU and in parallel across).
+
+---
+
 ## 7. Headline findings (so far)
 
 1. **RQ1**: across all three encoder pretraining regimes — supervised classification (PANNs), self-supervised (BEATs), and contrastive language-alignment (CLAP) — **self-supervised BEATs gives the strongest frozen-encoder representation for instrument recognition** (micro F1 0.768, macro 0.735). PANNs trails by ~5 micro / ~6 macro points. CLAP sits in the middle. M1 results are stable across two seeds (mean |Δmicro| 0.65 pt).
@@ -652,6 +733,7 @@ Per-experiment outputs live at `outputs/<exp_name>[<_seed{N}>]/`:
 4. **RQ2 (M2-LR — encoder LR scaled to 1e-5)**: the M2 regression is **a property of the optimizer setting, not the encoder family**. With encoder LR = 1e-5 and connector + LoRA LR = 1e-4, all three encoders match or beat their M1 frozen ceiling on a two-seed mean: PANNs +3.1 / +3.5, BEATs +0.3 / +0.3 (effectively tied), CLAP +1.0 / +1.7. **Best overall result in this study: BEATs M2-LR, 0.7699 / 0.7381 (best single-seed, seed=42) and 0.7685 / 0.7355 (two-seed mean).** The PANNs gain is concentrated in exactly the §6.1 catastrophic-failure classes: drums +0.36, ukulele +0.14, clarinet +0.12, bass +0.08. M2-LR is also the most reproducible variant in the study — its mean seed-to-seed |Δmicro| (0.0036) is below the M1 noise floor (0.0065) and an order of magnitude below M2's (0.0430).
 5. **Practical recipe**: for an audio-language instrument-recognition stack, the right answer is **fine-tune the encoder, but at 10× lower LR than the connector and LoRA**. Uniform-LR unfreezing is too coarse for a 3-epoch downstream run; a per-group optimizer is essentially free (a 10-line change in the trainer) and converts a regression into a uniform improvement.
 6. **Engineering**: a 7B-parameter backbone with frame-level audio splicing, LoRA, mixed-bf16, and gradient checkpointing fits comfortably on a single 80 GB A100 for all 15 (encoder × tuning × seed) cells reported here. End-to-end wall-clock for the full study is ≈ 27 GPU-hours of training plus ≈ 5 of evaluation across 4 A100s.
+7. **Cross-dataset (CMI-Bench)**: the M1 ranking of milestones **inverts** out of distribution. On the held-out MTG-Instrument task (5115 test rows), **M1 is the strongest milestone** (mean micro F1 0.224 across 3 encoders), beating M2-LR (0.209) and M2 (0.153). The §6.2 catastrophic-instability of M2 BEATs and CLAP is reproduced and amplified (BEATs: 0.090 vs M1 0.210, a −57 % collapse), and §6.3's diagnosis (an LR problem, not an encoder problem) is confirmed on MTG (M2-LR partially recovers). PANNs M2 is robust on MTG but catastrophic on NSynth (accuracy 0.065 vs 0.157 for M1) — the failure mode flips with the task. Encoder ranking is not invariant across the three datasets (OpenMIC / CMI-MTG / CMI-NSynth); CLAP is the most consistent encoder. See §6.6 for the full grid.
 
 ---
 
@@ -660,7 +742,7 @@ Per-experiment outputs live at `outputs/<exp_name>[<_seed{N}>]/`:
 - **Three encoders only.** PANNs/BEATs/CLAP cover three pretraining paradigms but each is a single point in its family. Adding e.g. AST, EnCodec features, or larger CLAP / HTSAT-base variants would strengthen the conclusion.
 - **N=2 seeds, not N≥3.** §6.4 measures noise from two seeds (42, 43) across all 9 cells (M1 / M2 / M2-LR × 3 encoders). For M1 and M2-LR this is sufficient (sub-1-pt variance for both), but for M2 the spread between seeds is itself a few percentage points wide on BEATs and CLAP — a third seed would tighten the two-seed mean and let us put a confidence interval on the BEATs/CLAP M2 regression. M2-LR's noise floor is now characterized (mean |Δmicro| 0.0036, max 0.008) but only across two points; the variance estimate itself has wide uncertainty.
 - **No two-stage tuning.** Milestone 3 (alignment stage + downstream stage) is unimplemented in this report. The architecture is designed to support it (a `training.stages: [alignment, downstream]` config knob exists), but we have not yet curated paired audio↔caption data for the alignment stage. With M2-LR matching or beating M1 across all encoders, the open question for M3 is whether a separate alignment stage adds anything on top.
-- **OpenMIC test set only.** Evaluation is in-distribution. The proposal mentions CMI-Bench as a complementary instrument-recognition benchmark; we have not yet run on CMI-Bench.
+- ~~**OpenMIC test set only.**~~ **Now addressed in §6.6** — full 18-cell evaluation on CMI-Bench's NSynth-Instrument and MTG-Instrument tasks (proposal §4 commitment) is complete. Two residual caveats from that evaluation: (a) we report **hard-match micro/macro F1** on MTG (per proposal), not CMI's BERT/GTE-Qwen embedding ROC-AUC — so our MTG numbers are not directly comparable to the CMI-Bench leaderboard, only across our own cells; (b) NSynth top-1 accuracy is capped at ~30 % by CMI's prompt-vs-gold label-space mismatch (overlap is 3 of 10) — this is a property of CMI's dataset, but it limits the meaningful range of NSynth numbers in §6.6.1.
 - **Single encoder-LR scale tested.** §6.3 uses `encoder_lr_scale = 0.1` (i.e. 1e-5 vs 1e-4). We did not sweep this — 0.01 or 0.3 might be better, and the optimum is plausibly encoder-dependent. The result tells us 10× helps; it does not tell us 10× is best.
 - **No comparison to dedicated MIR baselines.** OpenMIC's published baselines reach micro F1 ≈ 0.84. Our best (BEATs M2-LR) at 0.770 is competitive given that the LLM is not a dedicated multi-label classifier head, but the gap is not closed. **§6.5 partially addresses this**: the probe + encoder-fine-tune cells use the simplest possible classification head on top of the same encoders, on the same partitions, and so provide a non-LM reference point against which the audio-LM gap can be attributed. They are not a like-for-like reproduction of OpenMIC's published baselines, however (different head architecture, different optimizer, no per-class threshold tuning).
 
